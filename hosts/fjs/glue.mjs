@@ -91,7 +91,13 @@ function makeHostEnv(opts = {}) {
         },
         loadAsset: async (p) => {
             const r = await callBridge('loadAsset', {path: String(p)});
-            return r == null ? '' : toBytes(r);
+            // R20（2026-12-02）：null 不再兜成空串——「文件不存在」必须与
+            // 「空文件」可区分，否则 LifecycleManager.checkHotUpdate 拿空串
+            // 算出的指纹恒不等于源签名，每次调用都触发一次必然失败的
+            // _rebuild（evaluateSource('') 抛错 → catch 恢复旧实例）。
+            // 抛错后 checkHotUpdate 的 try/catch 直接 return（不判变），语义正确。
+            if (r == null) throw new Error(`loadAsset: 资产不存在 ${String(p)}`);
+            return toBytes(r);
         },
         evalModule: async (code, path) => {
             const r = await callBridge('evalModule', {code: String(code), path: path ? String(path) : ''});

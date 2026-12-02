@@ -194,6 +194,37 @@ class Jsoup {
     }
 
     /**
+     * 取整个文档的文本内容（R21 兜底）。
+     *
+     * qjs_ultra 的 so 版 cheerio.load() 返回的 $ 函数早期只挂了 .html()/.root()，
+     * 缺 .text()——`body&&Text` 特判（parseText(doc.text())）会直接 TypeError。
+     * 影响面：内置 12 套模板里「默认」模板的 tab_text/list_text 全是 body&&Text，
+     * CMS 源选集名会全挂。
+     *
+     * 策略：优先用原生 doc.text()（so 补上之后自动使用）；缺失时退化为
+     * $(selector) 逐元素取 textContent 再拼——用 '*' 兜住全部节点会导致重复，
+     * 所以取 body 的直接文本节点：so 的 $ 支持传选择器返回集合，再逐项读
+     * textContent（Cheerio 对象本身有 .text()，只是 $ 函数没有）。
+     *
+     * @param {Function} $ cheerio.load(html) 返回的 $ 函数
+     * @returns {string}
+     */
+    _docText($) {
+        if (typeof $.text === 'function') return $.text();
+        // 退化：根节点集合（.root()）上的 .text() 与 $.text() 同语义
+        try {
+            const r = $.root && $.root();
+            if (r && typeof r.text === 'function') return r.text();
+        } catch { /* 继续往下 */ }
+        // 再退一步：body 集合
+        try {
+            const b = $('body');
+            if (b && typeof b.text === 'function') return b.text();
+        } catch { /* 继续往下 */ }
+        return '';
+    }
+
+    /**
      * 解析HTML获取数组结果
      * @param {string} html HTML内容
      * @param {string} parse 解析规则
@@ -406,7 +437,7 @@ class Jsoup {
 
         // 处理特殊解析规则
         if (parse === 'body&&Text' || parse === 'Text') {
-            return this.parseText(doc.text());
+            return this.parseText(this._docText(doc));
         } else if (parse === 'body&&Html' || parse === 'Html') {
             return doc.html();
         }

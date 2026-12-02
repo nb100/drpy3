@@ -89,15 +89,31 @@ export const sourceProto = {
     _finalizeRule() {
         const rule = {...this.rawRule};
         const join = (base, u) => this.rt.resolve('joinUrl')(base, u);
-        const joinMaybe = (u) => {
-            if (!u) return '';
-            const str = String(u);
+        // 基础 join（不含 ;post 后缀处理），供下方两处复用
+        const joinBasic = (str) => {
             if (str.includes('[') && str.includes(']')) {
                 const u1 = str.split('[')[0];
                 const u2 = str.split('[')[1].split(']')[0];
                 return (rule.host ? join(rule.host, u1) : u1) + '[' + (rule.host ? join(rule.host, u2) : u2) + ']';
             }
             return rule.host ? join(rule.host, str) : str;
+        };
+        const joinMaybe = (u) => {
+            if (!u) return '';
+            const str = String(u);
+            // R8（2026-12-02）：`;post` / `;postjson` 后缀 + `#` body 必须先拆掉
+            // 再 join、再拼回——否则 new URL 会把 body 里的 `"` 编码成 %22，
+            // 且 `;postjson` 被当 query 片段保留导致 method 判定失败。
+            const suffixMatch = /^(.*?)(;(?:postjson|post))([\s\S]*)$/i.exec(str);
+            if (suffixMatch) {
+                const [, base0, suffix, tail] = suffixMatch;
+                // tail 是 `#{"kw":"**"}` 形态：join 只对 URL 主体做，tail 原样拼回
+                const hashIdx = tail.indexOf('#');
+                const beforeHash = hashIdx >= 0 ? tail.slice(0, hashIdx) : tail;
+                const afterHash = hashIdx >= 0 ? tail.slice(hashIdx) : '';
+                return joinBasic(base0 + beforeHash) + suffix + afterHash;
+            }
+            return joinBasic(str);
         };
         rule.host = String(rule.host || this.meta.host || '').replace(/\/+$/, '');
         rule.homeUrl = rule.host && rule.homeUrl ? join(rule.host, rule.homeUrl) : (rule.homeUrl || rule.host);
@@ -239,10 +255,15 @@ export const sourceProto = {
         // ② 无 detailUrl（drpyS 式源）→ vod_id 是源自有的任意文本（### 拼装等），原样透传不加工。
         await this.ensureHot();
         const raw = String(id == null ? '' : id);
-        const hookId = this.rule && this.rule.detailUrl && raw.includes('$')
-            ? raw.slice(raw.indexOf('$') + 1)
-            : raw;
-        return this._dispatch('detail', [hookId, raw], {input: raw, url: ''}, 'detail');
+        // R11（2026-12-02）：detailUrl 路由源把「分类$」的**分类部分**一并带进调用态
+        // （drpy2 detail() 的 fyclass 语义）——方便 defaults.detail 用 ctx.fyclass 替换
+        // detailUrl 里的 fyclass 占位符；此前只有 hookId 传下去，fyclass 永为空串，
+        // CMS 类源详情 URL 变 /voddetail//123.html。
+        const hasPrefix = this.rule && this.rule.detailUrl && raw.includes('$');
+        const fyclass = hasPrefix ? raw.slice(0, raw.indexOf('$')) : '';
+        const hookId = hasPrefix ? raw.slice(raw.indexOf('$') + 1) : raw;
+        return this._dispatch('detail', [hookId, raw],
+            {input: raw, url: '', fyclass}, 'detail');
     },
 
     async play(flag, id, flags) {

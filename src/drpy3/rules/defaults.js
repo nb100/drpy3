@@ -76,8 +76,27 @@ export const defaults = {
     /** 首页推荐：声明式 推荐 规则（缺省空列表） */
     async homeVod(ctx) {
         const rule = ctx.rule;
+        // R6-6（2026-12-02）：rule.double（二级双段式）——drpy2 homeVodParse 的
+        // `homeVodObj.double` 分支：一级列表直接给详情两段式（分类项里带
+        // vod_play_from/vod_play_url），无需再进二级。此处把 推荐 列表按
+        // drpy2 语义补齐：条目若已带播放信息则原样返回；否则仍按 推荐 规则解析。
+        // 说明：drpy2 的 double 主要作用于 categoryParse 的详情两段式拼装，
+        // dr3 声明式模型无对应位置；这里只在 homeVod 出口做「已带播放信息即透传」
+        // 的等价处理，保持保守（不改变未声明 double 的行为）。
         if (!rule.推荐 || typeof rule.推荐 !== 'string') return {list: []};
-        return await defaults.category(ctx, '', 1, false, {}, rule.推荐);
+        const r = await defaults.category(ctx, '', 1, false, {}, rule.推荐);
+        if (rule.double) {
+            for (const it of (r.list || [])) {
+                if (it && it.vod_id && !it.vod_play_url) {
+                    // 双段式：把 vod_id 的 URL 段当播放地址（drpy2 double 语义 =
+                    // 一级条目直接可播）。二级='*' 时 vod_id 带 `@@名称@@封面`
+                    // 尾缀，播放地址只取 `@@` 前那一段。
+                    it.vod_play_from = it.vod_play_from || '道长在线';
+                    it.vod_play_url = '正片$' + String(it.vod_id).split('@@')[0];
+                }
+            }
+        }
+        return r;
     },
 
     /**
@@ -139,6 +158,25 @@ export const defaults = {
         if (rule.pagecount && typeof rule.pagecount === 'object' && rule.pagecount[tid] != null) {
             pagecount = parseInt(rule.pagecount[tid]);
         }
+        // R6-1/2（2026-12-02）：补两个 drpy2 封面规则（categoryParse 末尾同款）：
+        //   rule.图片来源 = 'http...'   → 相对封面（不以 http 开头）拼上该前缀
+        //   rule.图片替换 = 'from=>to'  → 封面里的 from 替换为 to（CDN 换域）
+        // 此前两者 0 命中：封面 CDN 前缀/替换规则失效 → 封面全裂。
+        if (rule.图片来源) {
+            const pic = String(rule.图片来源);
+            for (const it of d) {
+                const v = it.vod_pic;
+                if (v && !String(v).startsWith('http')) it.vod_pic = pic + v;
+            }
+        }
+        if (rule.图片替换 && String(rule.图片替换).includes('=>')) {
+            const [from, to] = String(rule.图片替换).split('=>');
+            if (from) {
+                for (const it of d) {
+                    if (it.vod_pic) it.vod_pic = String(it.vod_pic).replace(from, to || '');
+                }
+            }
+        }
         return {page: parseInt(pg) || 1, pagecount, limit: 20, total: 999, list: d};
     },
 
@@ -150,8 +188,12 @@ export const defaults = {
         const detailId = orId.split('@@')[0];
         let url;
         if (!detailId.startsWith('http') && !detailId.includes('/')) {
-            // 「分类$」路由前缀已在壳子 detail() 入口剥除，fyclass 占位符不再有值
-            url = (rule.detailUrl || '').replaceAll('fyid', detailId).replaceAll('fyclass', '');
+            // R11（2026-12-02）：fyclass 占位符用调用态传入的「分类」段替换
+            // （drpy2 detail() 同语义）。此前恒替换成空串，CMS 类源详情 URL
+            // 变 /voddetail//123.html 必 404。
+            url = (rule.detailUrl || '')
+                .replaceAll('fyid', detailId)
+                .replaceAll('fyclass', ctx.fyclass || '');
         } else if (detailId.includes('/')) {
             url = ctx.lib.utils.joinUrl(rule.homeUrl || rule.host, detailId);
         } else {
@@ -168,10 +210,15 @@ export const defaults = {
             await evalFragment('二级访问前', stripJs(rule.二级访问前), ctx, {});
         }
         if (p === '*') {
+            // R12（2026-12-02）：列表侧在 vod_id 追加了 `@@名称@@封面`，
+            // 这里取回——此前标题恒占位「片名」、封面空。
+            const parts = String(id == null ? '' : id).split('@@');
+            if (parts.length >= 2 && parts[1]) vod.vod_name = parts[1];
+            if (parts.length >= 3 && parts[2]) vod.vod_pic = parts[2];
             vod.vod_play_from = '道长在线';
             vod.vod_remarks = rule.detailUrl || '';
             vod.vod_content = url;
-            vod.vod_play_url = '嗅探播放$' + String(id).split('@@')[0];
+            vod.vod_play_url = '嗅探播放$' + parts[0];
             return {list: [vod]};
         }
         if (typeof p === 'string' && p.trim().startsWith('js:')) {
@@ -183,7 +230,20 @@ export const defaults = {
         if (p && typeof p === 'object') {
             // 对象形态二级（CMS 模板源）：title/desc/content/img + tabs/lists
             const res = await ctx.lib.net.req(url);
-            const html = res.content;
+            let html = res.content;
+            // R6-4（2026-12-02）：rule.重定向（js: 片段）→ 在解析字段前用片段产出
+            // 的 html 替换（二级页需二次跳转的源才能拿到正文）。drpy2 detailParse 同款：
+            //   html = eval(p.重定向)  或  input=html 的片段形态。
+            if (rule.重定向 && typeof rule.重定向 === 'string' && rule.重定向.trim().startsWith('js:')) {
+                try {
+                    const scope = await evalFragment('重定向', stripJs(rule.重定向), ctx, {input: html});
+                    if (typeof scope.input === 'string' && scope.input && scope.input !== html) {
+                        html = scope.input;
+                    }
+                } catch (e) {
+                    ctx.log(`重定向片段执行失败: ${e.message}`);
+                }
+            }
             const field = (sel) => ctx.lib.parse.pdfh(html, sel).replace(/\n|\t/g, '').trim();
             if (p.title) {
                 const t = String(p.title).split(';');
@@ -209,11 +269,38 @@ export const defaults = {
                 });
                 if (!playFrom.length) playFrom = ['道长在线'];
             }
+            // R6-5（2026-12-02）：rule.tab_exclude → 线路名命中正则的跳过；
+            // 去重后重名追加序号（drpy2 detailParse 的 tab 去重语义）。
+            // 注意：跳过线路要同步跳过其 lists（下标对齐），故先算出保留索引。
+            let keepIdx = playFrom.map((_, i) => i);
+            if (rule.tab_exclude) {
+                try {
+                    const re = new RegExp(rule.tab_exclude);
+                    keepIdx = keepIdx.filter((i) => !re.test(playFrom[i]));
+                    playFrom = keepIdx.map((i) => playFrom[i]);
+                } catch { /* 正则非法则不筛 */ }
+            }
+            {
+                const seen = new Map();
+                playFrom = playFrom.map((t) => {
+                    const n = seen.get(t) || 0;
+                    seen.set(t, n + 1);
+                    return n === 0 ? t : `${t}${n + 1}`;
+                });
+            }
+            if (!playFrom.length) playFrom = ['道长在线'];
             if (p.lists) {
                 const listText = p.list_text || 'body&&Text';
                 const listUrl = p.list_url || 'a&&href';
                 for (let i = 0; i < playFrom.length; i++) {
-                    const p1 = String(p.lists).replaceAll('#idv', playFrom[i]).replaceAll('#id', i);
+                    // #id 必须用**原始线路下标**（tab_exclude 跳过的是原始位置，
+                    // 否则 .play_list:eq(#id) 会错位到被排除的线路）
+                    const origIdx = keepIdx.length === playFrom.length && keepIdx[0] !== 0
+                        ? i
+                        : (keepIdx.filter((k) => k >= 0)[i] !== undefined ? keepIdx[i] : i);
+                    const p1 = String(p.lists)
+                        .replaceAll('#idv', playFrom[i])
+                        .replaceAll('#id', String(origIdx));
                     let newVodList = [];
                     if (typeof ctx.lib.parse.pdfl === 'function') {
                         newVodList = ctx.lib.parse.pdfl(html, p1, listText, listUrl, url);
@@ -291,6 +378,14 @@ export const defaults = {
         const rule = ctx.rule;
         if (!rule.searchUrl) return {};
         if (rule.searchNoPage && Number(pg) > 1) return {};
+        // R6-3（2026-12-02）：rule.search_encoding / rule.搜索编码 → 关键词先转码
+        // （GBK 站搜索必须送 %D6%D0 形态，否则 0 条）。encodeStr 在 lib/text.js。
+        const searchEnc = rule.search_encoding || rule.搜索编码;
+        if (searchEnc) {
+            try {
+                wd = ctx.lib.text.encodeStr(wd, searchEnc);
+            } catch { /* 编码失败保持原文 */ }
+        }
         let p = rule.搜索 === '*' && rule.一级 ? rule.一级 : rule.搜索;
         if (!p || typeof p !== 'string') return {};
         const d = [];
@@ -319,19 +414,29 @@ export const defaults = {
             const parts = p.split(';');
             if (parts.length < 5) return {};
             const getPP = (i) => (parts[i] === '*' && pp.length > i ? pp[i] : parts[i]);
-            const reqMethod = url.split(';').length > 1 ? url.split(';')[1].toLowerCase() : 'get';
+            // R8（2026-12-02）：`;post`/`;postjson` 的【method 与 body 都在 `;` 之后】：
+            //   /s?kw=**;postjson#{"kw":"**"}
+            //   └── URL 主体 ──┘└method┘└── body ──┘
+            // 原实现 method 段不剥 `#`（'postjson#{%22...}' ≠ 'postjson' → 降级 GET），
+            // body 又从 `url.split(';')[0]`（URL 主体，天然无 `#`）里取 → 恒空。
+            // 两处都必须从 `;` 之后的那段拆：`<method>#<body>`。
+            const semiIdx = url.indexOf(';');
+            const urlMain = semiIdx >= 0 ? url.slice(0, semiIdx) : url;
+            const afterSemi = semiIdx >= 0 ? url.slice(semiIdx + 1) : '';
+            const hashIdx2 = afterSemi.indexOf('#');
+            const reqMethod = (hashIdx2 >= 0 ? afterSemi.slice(0, hashIdx2) : afterSemi)
+                .trim().toLowerCase() || 'get';
+            const body = hashIdx2 >= 0 ? afterSemi.slice(hashIdx2 + 1) : '';
             let html;
             if (reqMethod === 'post' || reqMethod === 'postjson') {
-                const rurls = url.split(';')[0].split('#');
-                const body = rurls.length > 1 ? rurls[1] : '';
                 if (reqMethod === 'postjson') {
                     let params = {};
                     try {
                         params = JSON.parse(body);
                     } catch { /* 空对象 */ }
-                    html = (await ctx.lib.net.req(rurls[0], {method: 'POST', data: params})).content;
+                    html = (await ctx.lib.net.req(urlMain, {method: 'POST', data: params})).content;
                 } else {
-                    html = (await ctx.lib.net.req(rurls[0], {method: 'POST', body})).content;
+                    html = (await ctx.lib.net.req(urlMain, {method: 'POST', body})).content;
                 }
             } else {
                 html = (await ctx.lib.net.req(url)).content;

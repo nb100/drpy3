@@ -92,10 +92,18 @@ export async function parseRule(ruleStr, ctx, opts = {}) {
             };
             const idOf = (sel) => (detailUrl ? nameOf(sel) : (kind === 'json' ? picOf(sel) : parse.pd(it, sel, MY_URL)));
             const links = p[4].split('+').map(idOf);
+            const vodName = nameOf(p[1]);
+            const vodPic = picOf(p[2]);
+            // R12（2026-12-02）：二级 === '*'（直连嗅探模式）时 vod_id 追加
+            // `@@名称@@封面`，detail 的 '*' 分支再从 split('@@') 取回——与此前
+            // 只有 URL 相比，详情页标题/封面不再是占位「片名」。
+            // 与 drpy2 categoryParse/searchParse 的 `if (rule.二级 === "*")` 同构。
+            const starRouted = ctx.rule && ctx.rule.二级 === '*';
+            const idBase = prefix + links.join('$');
             out.push({
-                vod_id: prefix + links.join('$'),
-                vod_name: nameOf(p[1]),
-                vod_pic: picOf(p[2]),
+                vod_id: starRouted ? `${idBase}@@${vodName}@@${vodPic}` : idBase,
+                vod_name: vodName,
+                vod_pic: vodPic,
                 vod_remarks: nameOf(p[3]),
             });
         } catch { /* 单条解析失败跳过（drpy2 同语义） */ }

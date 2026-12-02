@@ -430,10 +430,14 @@ async function parseRule(ruleStr, ctx2, opts = {}) {
       };
       const idOf = (sel) => detailUrl ? nameOf(sel) : kind === "json" ? picOf(sel) : parse.pd(it, sel, MY_URL);
       const links = p2[4].split("+").map(idOf);
+      const vodName = nameOf(p2[1]);
+      const vodPic = picOf(p2[2]);
+      const starRouted = ctx2.rule && ctx2.rule.\u4E8C\u7EA7 === "*";
+      const idBase = prefix + links.join("$");
       out.push({
-        vod_id: prefix + links.join("$"),
-        vod_name: nameOf(p2[1]),
-        vod_pic: picOf(p2[2]),
+        vod_id: starRouted ? `${idBase}@@${vodName}@@${vodPic}` : idBase,
+        vod_name: vodName,
+        vod_pic: vodPic,
         vod_remarks: nameOf(p2[3])
       });
     } catch {
@@ -887,6 +891,9 @@ function buildCtx(instance, call = {}) {
     pg: call.pg !== void 0 ? call.pg : 1,
     fl: call.fl || {},
     // category 场景筛选（原 extend）
+    // R11（2026-12-02）：detailUrl 路由源剥出的「分类」段（drpy2 fyclass 语义）。
+    // detail 环节由 lifecycle.detail 注入；其它环节恒空串（占位符替换结果为空）。
+    fyclass: call.fyclass !== void 0 ? call.fyclass : "",
     scratch: {},
     // 临时篮子（原 VODS/VOD/TABS/LISTS 归宿）
     fetchParams: JSON.parse(JSON.stringify(instance.fetchParamsBaseline)),
@@ -1035,15 +1042,26 @@ var sourceProto = {
   _finalizeRule() {
     const rule2 = { ...this.rawRule };
     const join = (base, u) => this.rt.resolve("joinUrl")(base, u);
-    const joinMaybe = (u) => {
-      if (!u) return "";
-      const str = String(u);
+    const joinBasic = (str) => {
       if (str.includes("[") && str.includes("]")) {
         const u1 = str.split("[")[0];
         const u2 = str.split("[")[1].split("]")[0];
         return (rule2.host ? join(rule2.host, u1) : u1) + "[" + (rule2.host ? join(rule2.host, u2) : u2) + "]";
       }
       return rule2.host ? join(rule2.host, str) : str;
+    };
+    const joinMaybe = (u) => {
+      if (!u) return "";
+      const str = String(u);
+      const suffixMatch = /^(.*?)(;(?:postjson|post))([\s\S]*)$/i.exec(str);
+      if (suffixMatch) {
+        const [, base0, suffix, tail] = suffixMatch;
+        const hashIdx = tail.indexOf("#");
+        const beforeHash = hashIdx >= 0 ? tail.slice(0, hashIdx) : tail;
+        const afterHash = hashIdx >= 0 ? tail.slice(hashIdx) : "";
+        return joinBasic(base0 + beforeHash) + suffix + afterHash;
+      }
+      return joinBasic(str);
     };
     rule2.host = String(rule2.host || this.meta.host || "").replace(/\/+$/, "");
     rule2.homeUrl = rule2.host && rule2.homeUrl ? join(rule2.host, rule2.homeUrl) : rule2.homeUrl || rule2.host;
@@ -1170,8 +1188,15 @@ var sourceProto = {
   async detail(id) {
     await this.ensureHot();
     const raw = String(id == null ? "" : id);
-    const hookId = this.rule && this.rule.detailUrl && raw.includes("$") ? raw.slice(raw.indexOf("$") + 1) : raw;
-    return this._dispatch("detail", [hookId, raw], { input: raw, url: "" }, "detail");
+    const hasPrefix = this.rule && this.rule.detailUrl && raw.includes("$");
+    const fyclass = hasPrefix ? raw.slice(0, raw.indexOf("$")) : "";
+    const hookId = hasPrefix ? raw.slice(raw.indexOf("$") + 1) : raw;
+    return this._dispatch(
+      "detail",
+      [hookId, raw],
+      { input: raw, url: "", fyclass },
+      "detail"
+    );
   },
   async play(flag, id, flags) {
     return this.callStage("play", flag, id, flags);
@@ -1705,7 +1730,16 @@ var defaults = {
   async homeVod(ctx2) {
     const rule2 = ctx2.rule;
     if (!rule2.\u63A8\u8350 || typeof rule2.\u63A8\u8350 !== "string") return { list: [] };
-    return await defaults.category(ctx2, "", 1, false, {}, rule2.\u63A8\u8350);
+    const r = await defaults.category(ctx2, "", 1, false, {}, rule2.\u63A8\u8350);
+    if (rule2.double) {
+      for (const it of r.list || []) {
+        if (it && it.vod_id && !it.vod_play_url) {
+          it.vod_play_from = it.vod_play_from || "\u9053\u957F\u5728\u7EBF";
+          it.vod_play_url = "\u6B63\u7247$" + String(it.vod_id).split("@@")[0];
+        }
+      }
+    }
+    return r;
   },
   /**
    * 一级分类页：url 渲染（fyclass/fypage/[区间]/filter_url×jinja2）+ 'json:...' 或 js: 片段
@@ -1768,6 +1802,21 @@ var defaults = {
     if (rule.pagecount && typeof rule.pagecount === "object" && rule.pagecount[tid] != null) {
       pagecount = parseInt(rule.pagecount[tid]);
     }
+    if (rule.\u56FE\u7247\u6765\u6E90) {
+      const pic = String(rule.\u56FE\u7247\u6765\u6E90);
+      for (const it of d) {
+        const v = it.vod_pic;
+        if (v && !String(v).startsWith("http")) it.vod_pic = pic + v;
+      }
+    }
+    if (rule.\u56FE\u7247\u66FF\u6362 && String(rule.\u56FE\u7247\u66FF\u6362).includes("=>")) {
+      const [from, to] = String(rule.\u56FE\u7247\u66FF\u6362).split("=>");
+      if (from) {
+        for (const it of d) {
+          if (it.vod_pic) it.vod_pic = String(it.vod_pic).replace(from, to || "");
+        }
+      }
+    }
     return { page: parseInt(pg) || 1, pagecount, limit: 20, total: 999, list: d };
   },
   /** 二级详情：js: 片段（VOD）/ '*'直连 / 对象形态（title/desc/tabs/lists，drpy2 detailParse 语义）。
@@ -1778,7 +1827,7 @@ var defaults = {
     const detailId = orId.split("@@")[0];
     let url2;
     if (!detailId.startsWith("http") && !detailId.includes("/")) {
-      url2 = (rule2.detailUrl || "").replaceAll("fyid", detailId).replaceAll("fyclass", "");
+      url2 = (rule2.detailUrl || "").replaceAll("fyid", detailId).replaceAll("fyclass", ctx2.fyclass || "");
     } else if (detailId.includes("/")) {
       url2 = ctx2.lib.utils.joinUrl(rule2.homeUrl || rule2.host, detailId);
     } else {
@@ -1803,10 +1852,13 @@ var defaults = {
       await evalFragment("\u4E8C\u7EA7\u8BBF\u95EE\u524D", stripJs(rule2.\u4E8C\u7EA7\u8BBF\u95EE\u524D), ctx2, {});
     }
     if (p2 === "*") {
+      const parts = String(id == null ? "" : id).split("@@");
+      if (parts.length >= 2 && parts[1]) vod.vod_name = parts[1];
+      if (parts.length >= 3 && parts[2]) vod.vod_pic = parts[2];
       vod.vod_play_from = "\u9053\u957F\u5728\u7EBF";
       vod.vod_remarks = rule2.detailUrl || "";
       vod.vod_content = url2;
-      vod.vod_play_url = "\u55C5\u63A2\u64AD\u653E$" + String(id).split("@@")[0];
+      vod.vod_play_url = "\u55C5\u63A2\u64AD\u653E$" + parts[0];
       return { list: [vod] };
     }
     if (typeof p2 === "string" && p2.trim().startsWith("js:")) {
@@ -1817,7 +1869,17 @@ var defaults = {
     }
     if (p2 && typeof p2 === "object") {
       const res = await ctx2.lib.net.req(url2);
-      const html = res.content;
+      let html = res.content;
+      if (rule2.\u91CD\u5B9A\u5411 && typeof rule2.\u91CD\u5B9A\u5411 === "string" && rule2.\u91CD\u5B9A\u5411.trim().startsWith("js:")) {
+        try {
+          const scope = await evalFragment("\u91CD\u5B9A\u5411", stripJs(rule2.\u91CD\u5B9A\u5411), ctx2, { input: html });
+          if (typeof scope.input === "string" && scope.input && scope.input !== html) {
+            html = scope.input;
+          }
+        } catch (e) {
+          ctx2.log(`\u91CD\u5B9A\u5411\u7247\u6BB5\u6267\u884C\u5931\u8D25: ${e.message}`);
+        }
+      }
       const field = (sel) => ctx2.lib.parse.pdfh(html, sel).replace(/\n|\t/g, "").trim();
       if (p2.title) {
         const t = String(p2.title).split(";");
@@ -1843,11 +1905,30 @@ var defaults = {
         });
         if (!playFrom.length) playFrom = ["\u9053\u957F\u5728\u7EBF"];
       }
+      let keepIdx = playFrom.map((_, i) => i);
+      if (rule2.tab_exclude) {
+        try {
+          const re = new RegExp(rule2.tab_exclude);
+          keepIdx = keepIdx.filter((i) => !re.test(playFrom[i]));
+          playFrom = keepIdx.map((i) => playFrom[i]);
+        } catch {
+        }
+      }
+      {
+        const seen = /* @__PURE__ */ new Map();
+        playFrom = playFrom.map((t) => {
+          const n = seen.get(t) || 0;
+          seen.set(t, n + 1);
+          return n === 0 ? t : `${t}${n + 1}`;
+        });
+      }
+      if (!playFrom.length) playFrom = ["\u9053\u957F\u5728\u7EBF"];
       if (p2.lists) {
         const listText = p2.list_text || "body&&Text";
         const listUrl = p2.list_url || "a&&href";
         for (let i = 0; i < playFrom.length; i++) {
-          const p1 = String(p2.lists).replaceAll("#idv", playFrom[i]).replaceAll("#id", i);
+          const origIdx = keepIdx.length === playFrom.length && keepIdx[0] !== 0 ? i : keepIdx.filter((k) => k >= 0)[i] !== void 0 ? keepIdx[i] : i;
+          const p1 = String(p2.lists).replaceAll("#idv", playFrom[i]).replaceAll("#id", String(origIdx));
           let newVodList = [];
           if (typeof ctx2.lib.parse.pdfl === "function") {
             newVodList = ctx2.lib.parse.pdfl(html, p1, listText, listUrl, url2);
@@ -1924,6 +2005,13 @@ var defaults = {
     const rule2 = ctx2.rule;
     if (!rule2.searchUrl) return {};
     if (rule2.searchNoPage && Number(pg2) > 1) return {};
+    const searchEnc = rule2.search_encoding || rule2.\u641C\u7D22\u7F16\u7801;
+    if (searchEnc) {
+      try {
+        wd = ctx2.lib.text.encodeStr(wd, searchEnc);
+      } catch {
+      }
+    }
     let p2 = rule2.\u641C\u7D22 === "*" && rule2.\u4E00\u7EA7 ? rule2.\u4E00\u7EA7 : rule2.\u641C\u7D22;
     if (!p2 || typeof p2 !== "string") return {};
     const d2 = [];
@@ -1952,20 +2040,23 @@ var defaults = {
       const parts = p2.split(";");
       if (parts.length < 5) return {};
       const getPP = (i) => parts[i] === "*" && pp.length > i ? pp[i] : parts[i];
-      const reqMethod = url2.split(";").length > 1 ? url2.split(";")[1].toLowerCase() : "get";
+      const semiIdx = url2.indexOf(";");
+      const urlMain = semiIdx >= 0 ? url2.slice(0, semiIdx) : url2;
+      const afterSemi = semiIdx >= 0 ? url2.slice(semiIdx + 1) : "";
+      const hashIdx2 = afterSemi.indexOf("#");
+      const reqMethod = (hashIdx2 >= 0 ? afterSemi.slice(0, hashIdx2) : afterSemi).trim().toLowerCase() || "get";
+      const body = hashIdx2 >= 0 ? afterSemi.slice(hashIdx2 + 1) : "";
       let html;
       if (reqMethod === "post" || reqMethod === "postjson") {
-        const rurls = url2.split(";")[0].split("#");
-        const body = rurls.length > 1 ? rurls[1] : "";
         if (reqMethod === "postjson") {
           let params = {};
           try {
             params = JSON.parse(body);
           } catch {
           }
-          html = (await ctx2.lib.net.req(rurls[0], { method: "POST", data: params })).content;
+          html = (await ctx2.lib.net.req(urlMain, { method: "POST", data: params })).content;
         } else {
-          html = (await ctx2.lib.net.req(rurls[0], { method: "POST", body })).content;
+          html = (await ctx2.lib.net.req(urlMain, { method: "POST", body })).content;
         }
       } else {
         html = (await ctx2.lib.net.req(url2)).content;

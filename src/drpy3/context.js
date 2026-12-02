@@ -42,6 +42,9 @@ export function buildCtx(instance, call = {}) {
         wd: call.wd !== undefined ? call.wd : '',
         pg: call.pg !== undefined ? call.pg : 1,
         fl: call.fl || {},                   // category 场景筛选（原 extend）
+        // R11（2026-12-02）：detailUrl 路由源剥出的「分类」段（drpy2 fyclass 语义）。
+        // detail 环节由 lifecycle.detail 注入；其它环节恒空串（占位符替换结果为空）。
+        fyclass: call.fyclass !== undefined ? call.fyclass : '',
         scratch: {},                         // 临时篮子（原 VODS/VOD/TABS/LISTS 归宿）
         fetchParams: JSON.parse(JSON.stringify(instance.fetchParamsBaseline)), // 调用级请求参数基线
         // ═══ 实例态的只读投影（headers 例外：可变实例基线 §4.4）═══

@@ -52,6 +52,10 @@ export function buildCtx(instance, call = {}) {
             return instance.rule;
         },
         key: instance.key,
+        // 实时弹幕哨兵 URL（FongMi 新格式）：源在 play 返回 danmaku 数组里放
+        // {name, url: ctx.danmakuUrl(id)}，壳子识别 spider:// 后回调源的
+        // danmaku(ctx, id, emit) 钩子订阅事件流（startDanmaku/stopDanmaku）。
+        danmakuUrl: (id) => `spider://${encodeURIComponent(instance.key)}/${encodeURIComponent(id)}?engine=drpy3`,
         meta: instance.meta,
         headers: instance.headers,           // 可变：init/任意调用中更新，实例内后续请求自动携带
         resumed: !!call.resumed,             // 复温标记（§4.6 层次 B）

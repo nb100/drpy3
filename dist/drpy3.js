@@ -903,6 +903,10 @@ function buildCtx(instance, call = {}) {
       return instance.rule;
     },
     key: instance.key,
+    // 实时弹幕哨兵 URL（FongMi 新格式）：源在 play 返回 danmaku 数组里放
+    // {name, url: ctx.danmakuUrl(id)}，壳子识别 spider:// 后回调源的
+    // danmaku(ctx, id, emit) 钩子订阅事件流（startDanmaku/stopDanmaku）。
+    danmakuUrl: (id) => `spider://${encodeURIComponent(instance.key)}/${encodeURIComponent(id)}?engine=drpy3`,
     meta: instance.meta,
     headers: instance.headers,
     // 可变：init/任意调用中更新，实例内后续请求自动携带
@@ -968,7 +972,7 @@ function makeCache({ defaultTtl = 300, sweepInterval = 60 } = {}) {
 }
 
 // src/drpy3/lifecycle.js
-var HOOKS = ["init", "home", "homeVod", "category", "detail", "play", "search", "proxy", "action", "sniffer", "isVideo"];
+var HOOKS = ["init", "home", "homeVod", "category", "detail", "play", "search", "proxy", "action", "sniffer", "isVideo", "danmaku"];
 function hashStr(str, seed = 0) {
   let h1 = 3735928559 ^ seed;
   let h2 = 1103547991 ^ seed;
@@ -1210,6 +1214,34 @@ var sourceProto = {
   async action(action, value) {
     return this.callStage("action", action, value);
   },
+  /** 实时弹幕订阅（FongMi 新格式）：源导出 danmaku(ctx, id, emit) 并同步
+   * 返回停止函数；emit(event) 经宿主注入的 globalThis.__dr3EmitDanmaku
+   * (token, event) 回推事件。token 由壳子分配，用于并发订阅隔离与退订。 */
+  async startDanmaku(id, token) {
+    await this.ensureHot();
+    const hook = this.def.danmaku;
+    if (typeof hook !== "function") {
+      throw new Drpy3Error("danmaku", "", "\u6E90\u672A\u5B9E\u73B0 danmaku \u94A9\u5B50\uFF08\u5B9E\u65F6\u5F39\u5E55\u9700\u5BFC\u51FA danmaku(ctx, id, emit)\uFF09", this.meta.title || this.key);
+    }
+    const emit = (event) => {
+      const fn = globalThis.__dr3EmitDanmaku;
+      if (typeof fn === "function") fn(token, event);
+    };
+    const ctx2 = buildCtx(this, { stage: "danmaku", input: id });
+    const stop = hook.call(this, ctx2, id, emit);
+    if (typeof stop !== "function") {
+      throw new Drpy3Error("danmaku", "", "danmaku \u94A9\u5B50\u5FC5\u987B\u540C\u6B65\u8FD4\u56DE\u505C\u6B62\u51FD\u6570 () => void", this.meta.title || this.key);
+    }
+    (this.danmakuStops || (this.danmakuStops = /* @__PURE__ */ new Map())).set(token, stop);
+    return true;
+  },
+  stopDanmaku(token) {
+    const stops = this.danmakuStops;
+    const stop = stops && stops.get(token);
+    if (stops) stops.delete(token);
+    if (typeof stop === "function") stop();
+    return true;
+  },
   async sniffer() {
     return this.callStage("sniffer");
   },
@@ -1217,7 +1249,7 @@ var sourceProto = {
     return this.callStage("isVideo", url2);
   }
 };
-var SHELL_METHODS = ["init", "home", "homeVod", "category", "detail", "play", "search", "proxy", "action", "sniffer", "isVideo"];
+var SHELL_METHODS = ["init", "home", "homeVod", "category", "detail", "play", "search", "proxy", "action", "sniffer", "isVideo", "startDanmaku", "stopDanmaku"];
 function createSource(rt, def, opts = {}) {
   const proto = Object.assign(Object.create(sourceProto), def);
   const inst = Object.create(proto);

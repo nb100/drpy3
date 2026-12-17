@@ -7,7 +7,7 @@ import {makeStore} from './lib/store.js';
 import {resolveUaConstants} from './lib/utils.js';
 import {Drpy3Error} from './errors.js';
 
-export const HOOKS = ['init', 'home', 'homeVod', 'category', 'detail', 'play', 'search', 'proxy', 'action', 'sniffer', 'isVideo'];
+export const HOOKS = ['init', 'home', 'homeVod', 'category', 'detail', 'play', 'search', 'proxy', 'action', 'sniffer', 'isVideo', 'danmaku'];
 
 /** 内容指纹（宿主无关轻量哈希，signature 惰性热更用；非加密安全） */
 export function hashStr(str, seed = 0) {
@@ -282,6 +282,36 @@ export const sourceProto = {
         return this.callStage('action', action, value);
     },
 
+    /** 实时弹幕订阅（FongMi 新格式）：源导出 danmaku(ctx, id, emit) 并同步
+     * 返回停止函数；emit(event) 经宿主注入的 globalThis.__dr3EmitDanmaku
+     * (token, event) 回推事件。token 由壳子分配，用于并发订阅隔离与退订。 */
+    async startDanmaku(id, token) {
+        await this.ensureHot();
+        const hook = this.def.danmaku;
+        if (typeof hook !== 'function') {
+            throw new Drpy3Error('danmaku', '', '源未实现 danmaku 钩子（实时弹幕需导出 danmaku(ctx, id, emit)）', this.meta.title || this.key);
+        }
+        const emit = (event) => {
+            const fn = globalThis.__dr3EmitDanmaku;
+            if (typeof fn === 'function') fn(token, event);
+        };
+        const ctx = buildCtx(this, {stage: 'danmaku', input: id});
+        const stop = hook.call(this, ctx, id, emit);
+        if (typeof stop !== 'function') {
+            throw new Drpy3Error('danmaku', '', 'danmaku 钩子必须同步返回停止函数 () => void', this.meta.title || this.key);
+        }
+        (this.danmakuStops ||= new Map()).set(token, stop);
+        return true;
+    },
+
+    stopDanmaku(token) {
+        const stops = this.danmakuStops;
+        const stop = stops && stops.get(token);
+        if (stops) stops.delete(token);
+        if (typeof stop === 'function') stop();
+        return true;
+    },
+
     async sniffer() {
         return this.callStage('sniffer');
     },
@@ -292,7 +322,7 @@ export const sourceProto = {
 };
 
 // 壳子侧分发器：绑定为实例自身属性，优先于 def 原型链上的同名裸钩子（壳子签名稳定）
-const SHELL_METHODS = ['init', 'home', 'homeVod', 'category', 'detail', 'play', 'search', 'proxy', 'action', 'sniffer', 'isVideo'];
+const SHELL_METHODS = ['init', 'home', 'homeVod', 'category', 'detail', 'play', 'search', 'proxy', 'action', 'sniffer', 'isVideo', 'startDanmaku', 'stopDanmaku'];
 
 /**
  * 创建实例：原型链 instance → def 成员 → sourceProto（§4.3.6）。

@@ -88,6 +88,8 @@ export interface Ctx {
     fetchParams: {headers: Record<string, string>; timeout: number; encoding: string};
     rule: Record<string, unknown>;    // 定稿后规则（init 后只读约定）
     key: string;
+    /** 实时弹幕哨兵 URL：`spider://<key>/<id>?engine=drpy3`（FongMi 新格式） */
+    danmakuUrl(id: string): string;
     meta: Record<string, unknown>;
     headers: Record<string, string>;  // 实例请求头基线（可变）
     resumed: boolean;                 // 复温标记
@@ -185,6 +187,18 @@ export interface PlayResult {
     flag?: string;
     urls?: string[];   // [线路名, url, 线路名, url, …]
     header?: Record<string, string>;
+    /** 弹幕：字符串 URL 或 FongMi 新格式 `[{name, url}]`（实时弹幕用 ctx.danmakuUrl(id)） */
+    danmaku?: string | {name?: string; url: string}[];
+}
+
+/** 实时弹幕事件（danmaku 钩子 emit 的参数，FongMi 新格式） */
+export interface DanmakuEvent {
+    text: string;
+    color?: number;    // RGB 整数，默认 0xFFFFFF
+    size?: number;     // 字号基准 20
+    type?: number;     // 1-3 滚动 / 4 底部 / 5 顶部
+    nick?: string;
+    state?: string;    // 连接态事件（如 ready），无 text
 }
 
 export type ProxyResult = [number, string, string | Uint8Array, Record<string, string>?, (1 | 2 | 3)?];
@@ -209,6 +223,9 @@ export interface Source {
     action(action: string, value?: string): Promise<string | Record<string, unknown>>;
     sniffer(): Promise<boolean>;
     isVideo(url: string): Promise<boolean>;
+    /** 实时弹幕订阅：调源 danmaku(ctx, id, emit)，token 由壳子分配 */
+    startDanmaku(id: string, token: string): Promise<boolean>;
+    stopDanmaku(token: string): boolean;
     callStage(stage: string, ...args: unknown[]): Promise<unknown>;
     pin(): void;
     unpin(): void;

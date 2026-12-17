@@ -43,6 +43,18 @@ async function callBridge(action, payload = {}) {
     }
 }
 
+// 实时弹幕事件出口（FongMi 新格式 danmaku 钩子的 emit 回调）：
+// 引擎侧 __dr3EmitDanmaku(token, event) → 桥 action=danmaku。
+// 形态/长度门槛照 FongMi 宿主 host.js（非对象与 >8KB 事件直接丢弃，弹幕不阻塞主链路）。
+globalThis.__dr3EmitDanmaku = (token, event) => {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+    try {
+        const json = JSON.stringify(event);
+        if (json.length > 8192) return;
+        callBridge('danmaku', {token: String(token), event});
+    } catch { /* 循环引用/不可序列化：丢弃 */ }
+};
+
 /** 组装 HostEnv（bridge 走全局 fjs.bridge_call；opts 供 engine/env 等元信息注入） */
 const STORE_MAP = new Map(); // `${ns}|${k}` -> v（跨重启快照见 drpy3StoreExport/Import）
 function makeHostEnv(opts = {}) {
